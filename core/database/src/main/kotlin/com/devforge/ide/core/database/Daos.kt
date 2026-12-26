@@ -32,6 +32,9 @@ interface ProjectDao {
 
 @Dao
 interface EditorTabDao {
+    @Query("SELECT * FROM editor_tabs WHERE projectId = :projectId ORDER BY position")
+    suspend fun tabs(projectId: Long): List<EditorTabEntity>
+
     @Query("SELECT path FROM editor_tabs WHERE projectId = :projectId AND isActive = 1 LIMIT 1")
     suspend fun activePath(projectId: Long): String?
 
@@ -42,8 +45,8 @@ interface EditorTabDao {
     suspend fun insert(tab: EditorTabEntity)
 
     @Transaction
-    suspend fun setOnlyTab(projectId: Long, path: String?) {
+    suspend fun replace(projectId: Long, tabs: List<EditorTabEntity>) {
         clear(projectId)
-        if (path != null) insert(EditorTabEntity(projectId, path, position = 0, isActive = true))
+        tabs.forEach { insert(it) }
     }
 }

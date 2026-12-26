@@ -10,16 +10,16 @@ DevForge IDE is a multi-module Android app. UI, domain rules, and storage stay s
 | `core:common` | Dispatcher qualifiers, file-operation errors |
 | `core:security` | File-name rules and `RelativePath` (no `..`, no absolute paths) |
 | `core:filesystem` | `ProjectStorage` for app-private files and SAF trees |
-| `core:database` | Room metadata: projects and the last open file |
-| `core:preferences` | DataStore theme setting |
+| `core:database` | Room metadata: projects and open editor tabs |
+| `core:preferences` | DataStore theme and editor settings |
 | `core:designsystem` | Material 3 theme, name and confirm dialogs |
 | `domain` | Models, repository interfaces, use cases (pure JVM) |
 | `data` | Repository implementations |
 | `feature:dashboard` | Project list, import folder, delete / remove |
 | `feature:projects` | Create project (template and location) |
 | `feature:explorer` | File tree and file operations |
-| `feature:editor` | Workspace, Monaco WebView, Kotlin–JS bridge |
-| `feature:settings` | Theme and about |
+| `feature:editor` | Workspace, tabs, Monaco WebView, find/replace, Kotlin–JS bridge |
+| `feature:settings` | Theme, editor settings, and about |
 
 `core:permissions`, `runtime/*`, and `services/*` are not in this phase. Phase 1 requests no runtime permissions: device folders come from the Storage Access Framework, and the editor is bundled.
 
@@ -51,7 +51,7 @@ A project is either:
 
 Paths are `RelativePath` values. Create, copy, and move refuse to overwrite. Names are validated before they touch storage.
 
-The database stores project metadata and the last open file. File contents stay on disk. Unsaved edits are drafted under `filesDir/drafts` so they survive process death. Saving checks a SHA-256 of the bytes that were opened; if the file changed on disk, the editor asks before overwriting. On resume it rechecks the open file. Only UTF-8 text up to 2 MB can be opened. A UTF-8 BOM is preserved.
+The database stores project metadata and the open editor tabs, including which tab is active. File contents stay on disk. Unsaved edits are drafted under `filesDir/drafts` so they survive process death. Saving checks a SHA-256 of the bytes that were opened; if the file changed on disk, the editor asks before overwriting. On resume it rechecks every open tab. Only UTF-8 text up to 2 MB can be opened. A UTF-8 BOM is preserved.
 
 Cloud backup is off. Device-to-device transfer is left at the platform default so projects and the project list move together.
 
@@ -59,11 +59,13 @@ Cloud backup is off. Device-to-device transfer is left at the platform default s
 
 Monaco 0.58.0 is downloaded at build time, verified by SHA-512, and packed into the APK under `assets/editor/monaco`. The page is served by `WebViewAssetLoader` at `https://appassets.androidplatform.net`. Every other request is refused. File and content access are off. A Content-Security-Policy limits the page to its own scripts, styles, fonts, and blob workers.
 
-The only bridge is `WebViewCompat.addWebMessageListener`, restricted to that origin. Messages are a closed set: ready, opened, change, save, flushed, error from the page; open, close, rename, theme, undo, redo, save, flush from the app. The page has no filesystem or process API.
+The only bridge is `WebViewCompat.addWebMessageListener`, restricted to that origin. Messages are a closed set: ready, opened, change, save, flushed, findResult, findShortcut, error from the page; sync, theme, options, undo, redo, save, flush, find, replace from the app. The page has no filesystem or process API.
+
+Each open tab is a Monaco model. `sync` creates missing models, drops closed ones, and activates the current tab without resetting text the user is editing. Language comes from the file name through Monaco's language map, so highlighting follows the grammar for that language. Find and replace run against the active model only.
+
+Editor settings live in DataStore and are applied with `options`: font size, word wrap, line numbers, tab size, insert spaces, and minimap (`auto` turns the minimap on at 900 px and wider). Auto-save writes dirty tabs after a short pause.
 
 If the WebView renderer dies, the workspace offers Restart editor. If the installed WebView is too old for the message listener, the workspace says so instead of opening a blank editor.
-
-Phase 1 opens one file at a time. Tabs, find/replace, and editor settings are Phase 2.
 
 ## Security (Phase 1)
 
@@ -107,4 +109,4 @@ Android developer verification is live for participating stores in Brazil, Indon
 
 ## Why these modules are absent
 
-Phase 1 does not execute code, so there is no process service, foreground service, or `INTERNET` permission. Adding empty modules or disabled toolbar buttons would violate the rule against placeholder features.
+Phase 2 still does not execute code, so there is no process service, foreground service, or `INTERNET` permission. Adding empty modules or disabled toolbar buttons would violate the rule against placeholder features.

@@ -3,6 +3,7 @@ package com.devforge.ide.data.repository
 import android.content.Context
 import com.devforge.ide.core.common.IoDispatcher
 import com.devforge.ide.core.database.EditorTabDao
+import com.devforge.ide.core.database.EditorTabEntity
 import com.devforge.ide.core.security.RelativePath
 import com.devforge.ide.domain.model.Draft
 import com.devforge.ide.domain.repository.EditorStateRepository
@@ -20,7 +21,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * The active file lives in the database; drafts are files under filesDir/drafts so large
+ * Open tabs live in the database; drafts are files under filesDir/drafts so large
  * buffers stay out of SQLite.
  */
 @Singleton
@@ -43,11 +44,22 @@ class DefaultEditorStateRepository @Inject constructor(
     // Draft writes come from debounced editor events that can overlap.
     private val lock = Mutex()
 
+    override suspend fun openTabs(projectId: Long): List<RelativePath> =
+        tabs.tabs(projectId).map { RelativePath.parse(it.path) }
+
     override suspend fun activeFile(projectId: Long): RelativePath? =
         tabs.activePath(projectId)?.let(RelativePath::parse)
 
-    override suspend fun setActiveFile(projectId: Long, path: RelativePath?) =
-        tabs.setOnlyTab(projectId, path?.toString())
+    override suspend fun setOpenTabs(projectId: Long, paths: List<RelativePath>, active: RelativePath?) {
+        val unique = paths.distinct()
+        val current = active?.takeIf { it in unique } ?: unique.firstOrNull()
+        tabs.replace(
+            projectId,
+            unique.mapIndexed { index, path ->
+                EditorTabEntity(projectId, path.toString(), position = index, isActive = path == current)
+            },
+        )
+    }
 
     override suspend fun draft(projectId: Long, path: RelativePath): Draft? = locked {
         read(draftFile(projectId, path))?.let {
@@ -67,25 +79,46 @@ class DefaultEditorStateRepository @Inject constructor(
     }
 
     override suspend fun onMoved(projectId: Long, from: RelativePath, to: RelativePath) {
-        activeFile(projectId)?.takeIf { it.isSameOrInside(from) }?.let {
-            setActiveFile(projectId, it.rebase(from, to))
+        val stored = tabs.tabs(projectId)
+        if (stored.any { RelativePath.parse(it.path).isSameOrInside(from) }) {
+            val rewritten = stored.map { tab ->
+                val path = RelativePath.parse(tab.path)
+                val next = if (path.isSameOrInside(from)) path.rebase(from, to) else path
+                tab.copy(path = next.toString())
+            }
+            // Two tabs cannot share a path; keep the first occurrence after the rewrite.
+            val unique = rewritten.distinctBy { it.path }.mapIndexed { index, tab -> tab.copy(position = index) }
+            val active = unique.firstOrNull { it.isActive }?.path ?: unique.firstOrNull()?.path
+            tabs.replace(
+                projectId,
+                unique.map { it.copy(isActive = it.path == active) },
+            )
         }
         locked {
-            draftsInside(projectId, from).forEach { (file, stored) ->
-                val moved = RelativePath.parse(stored.path).rebase(from, to)
-                write(projectId, stored.copy(path = moved.toString()))
+            draftsInside(projectId, from).forEach { (file, storedDraft) ->
+                val moved = RelativePath.parse(storedDraft.path).rebase(from, to)
+                write(projectId, storedDraft.copy(path = moved.toString()))
                 file.delete()
             }
         }
     }
 
     override suspend fun onDeleted(projectId: Long, path: RelativePath) {
-        if (activeFile(projectId)?.isSameOrInside(path) == true) setActiveFile(projectId, null)
+        val remaining = tabs.tabs(projectId).filterNot { RelativePath.parse(it.path).isSameOrInside(path) }
+        if (remaining.size != tabs.tabs(projectId).size) {
+            val active = remaining.firstOrNull { it.isActive }?.path ?: remaining.firstOrNull()?.path
+            tabs.replace(
+                projectId,
+                remaining.mapIndexed { index, tab ->
+                    tab.copy(position = index, isActive = tab.path == active)
+                },
+            )
+        }
         locked { draftsInside(projectId, path).forEach { (file, _) -> file.delete() } }
     }
 
     override suspend fun clearProject(projectId: Long) {
-        setActiveFile(projectId, null)
+        tabs.clear(projectId)
         locked { projectDir(projectId).deleteRecursively() }
     }
 

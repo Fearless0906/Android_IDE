@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
@@ -66,6 +67,32 @@ import kotlinx.coroutines.launch
 private val TwoPaneMinWidth = 600.dp
 private val ExplorerWidth = 280.dp
 
+private class FindParams {
+    var query: String = ""
+    var replacement: String = ""
+    var matchCase: Boolean = false
+    var wholeWord: Boolean = false
+    var regex: Boolean = false
+
+    fun find(backwards: Boolean, advance: Boolean) = EditorCommand.Find(
+        query = query,
+        matchCase = matchCase,
+        wholeWord = wholeWord,
+        regex = regex,
+        backwards = backwards,
+        advance = advance,
+    )
+
+    fun replace(all: Boolean) = EditorCommand.Replace(
+        query = query,
+        replacement = replacement,
+        matchCase = matchCase,
+        wholeWord = wholeWord,
+        regex = regex,
+        all = all,
+    )
+}
+
 /**
  * The editor workspace. The file [explorer] is supplied by the caller and shown beside the
  * editor on wide screens, or in a drawer on narrow ones.
@@ -87,6 +114,19 @@ fun WorkspaceScreen(
     var wide by remember { mutableStateOf(false) }
     var showExplorer by rememberSaveable { mutableStateOf(true) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
+    var findOpen by rememberSaveable { mutableStateOf(false) }
+    var replaceMode by rememberSaveable { mutableStateOf(false) }
+    var findQuery by rememberSaveable { mutableStateOf("") }
+    var replaceQuery by rememberSaveable { mutableStateOf("") }
+    var matchCase by rememberSaveable { mutableStateOf(false) }
+    var wholeWord by rememberSaveable { mutableStateOf(false) }
+    var regex by rememberSaveable { mutableStateOf(false) }
+    val findParams = remember { FindParams() }
+    findParams.query = findQuery
+    findParams.replacement = replaceQuery
+    findParams.matchCase = matchCase
+    findParams.wholeWord = wholeWord
+    findParams.regex = regex
 
     fun close() {
         scope.launch {
@@ -103,11 +143,21 @@ fun WorkspaceScreen(
         }
     }
 
-    BackHandler {
-        if (!wide && drawer.isOpen) scope.launch { drawer.close() } else close()
+    fun runFind(backwards: Boolean = false, advance: Boolean = false) {
+        pane.send(findParams.find(backwards, advance))
     }
-    // JavaScript keeps running while stopped, so unsaved edits are drafted before the
-    // process can be killed.
+
+    fun runReplace(all: Boolean) {
+        pane.send(findParams.replace(all))
+    }
+
+    BackHandler {
+        when {
+            findOpen -> findOpen = false
+            !wide && drawer.isOpen -> scope.launch { drawer.close() }
+            else -> close()
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { scope.launch { pane.flush() } }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.checkExternalChanges() }
 
@@ -122,6 +172,12 @@ fun WorkspaceScreen(
     }
     LaunchedEffect(state.projectMissing) {
         if (state.projectMissing) onClose()
+    }
+    LaunchedEffect(state.findShortcut) {
+        if (state.findShortcut > 0) findOpen = true
+    }
+    LaunchedEffect(findOpen, findQuery, matchCase, wholeWord, regex, pane.ready, state.doc) {
+        if (findOpen && pane.ready) runFind()
     }
 
     Scaffold(
@@ -146,12 +202,31 @@ fun WorkspaceScreen(
                         enabled = pane.ready && state.canRedo,
                     ) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo") }
                     IconButton(
+                        onClick = {
+                            findOpen = true
+                            replaceMode = false
+                        },
+                        enabled = pane.ready && state.path != null,
+                        modifier = Modifier.testTag("find"),
+                    ) { Icon(Icons.Default.Search, contentDescription = "Find") }
+                    IconButton(
                         onClick = { pane.send(EditorCommand.Save) },
                         enabled = pane.ready && state.dirty && !state.saving,
                         modifier = Modifier.testTag("save"),
                     ) { Icon(Icons.Default.Save, contentDescription = "Save") }
                     OverflowMenu(
                         hasFile = state.path != null,
+                        canSaveAll = state.tabs.any { it.dirty } && !state.saving,
+                        onFindReplace = {
+                            findOpen = true
+                            replaceMode = true
+                        },
+                        onSaveAll = {
+                            scope.launch {
+                                pane.flush()
+                                viewModel.saveAll()
+                            }
+                        },
                         onCloseFile = {
                             scope.launch {
                                 pane.flush()
@@ -180,10 +255,59 @@ fun WorkspaceScreen(
 
         val currentState by rememberUpdatedState(state)
         val currentDark by rememberUpdatedState(darkTheme)
-        // Moving the editor between layouts must not recreate the WebView.
+        val currentFindOpen by rememberUpdatedState(findOpen)
+        val currentFindQuery by rememberUpdatedState(findQuery)
+        val currentReplaceQuery by rememberUpdatedState(replaceQuery)
+        val currentReplaceMode by rememberUpdatedState(replaceMode)
+        val currentMatchCase by rememberUpdatedState(matchCase)
+        val currentWholeWord by rememberUpdatedState(wholeWord)
+        val currentRegex by rememberUpdatedState(regex)
         val editor = remember {
             movableContentOf<Modifier> { modifier ->
-                EditorArea(pane, viewModel, currentState, currentDark, ::toggleExplorer, modifier)
+                EditorArea(
+                    pane = pane,
+                    viewModel = viewModel,
+                    state = currentState,
+                    darkTheme = currentDark,
+                    findOpen = currentFindOpen,
+                    findBar = {
+                        FindReplaceBar(
+                            query = currentFindQuery,
+                            replacement = currentReplaceQuery,
+                            replaceMode = currentReplaceMode,
+                            matchCase = currentMatchCase,
+                            wholeWord = currentWholeWord,
+                            regex = currentRegex,
+                            matches = currentState.findMatches,
+                            index = currentState.findIndex,
+                            onQuery = { findQuery = it },
+                            onReplacement = { replaceQuery = it },
+                            onMatchCase = { matchCase = !matchCase },
+                            onWholeWord = { wholeWord = !wholeWord },
+                            onRegex = { regex = !regex },
+                            onNext = { runFind(advance = true) },
+                            onPrevious = { runFind(backwards = true) },
+                            onReplace = { runReplace(all = false) },
+                            onReplaceAll = { runReplace(all = true) },
+                            onToggleReplace = { replaceMode = !replaceMode },
+                            onClose = { findOpen = false },
+                        )
+                    },
+                    onShowExplorer = ::toggleExplorer,
+                    onActivate = { path ->
+                        scope.launch {
+                            pane.flush()
+                            viewModel.activate(path)
+                        }
+                    },
+                    onCloseTab = { path ->
+                        scope.launch {
+                            pane.flush()
+                            viewModel.requestClose(path)
+                        }
+                    },
+                    modifier = modifier,
+                )
             }
         }
 
@@ -203,7 +327,6 @@ fun WorkspaceScreen(
             } else {
                 ModalNavigationDrawer(
                     drawerState = drawer,
-                    // Swiping would fight horizontal scrolling in the editor.
                     gesturesEnabled = drawer.isOpen,
                     drawerContent = {
                         ModalDrawerSheet(
@@ -225,6 +348,33 @@ fun WorkspaceScreen(
             onDismiss = viewModel::dismissConflict,
         )
     }
+    state.pendingClose?.let { path ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissClose,
+            title = { Text("Save changes?") },
+            text = { Text("${path.name} has unsaved changes.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            pane.flush()
+                            viewModel.confirmClose(save = true)
+                        }
+                    },
+                    modifier = Modifier.testTag("saveAndClose"),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = viewModel::dismissClose) { Text("Cancel") }
+                    TextButton(
+                        onClick = { viewModel.confirmClose(save = false) },
+                        modifier = Modifier.testTag("discardAndClose"),
+                    ) { Text("Discard") }
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -233,26 +383,46 @@ private fun EditorArea(
     viewModel: EditorViewModel,
     state: EditorState,
     darkTheme: Boolean,
+    findOpen: Boolean,
+    findBar: @Composable () -> Unit,
     onShowExplorer: () -> Unit,
+    onActivate: (RelativePath) -> Unit,
+    onCloseTab: (RelativePath) -> Unit,
     modifier: Modifier,
 ) {
-    androidx.compose.foundation.layout.Box(modifier) {
-        EditorPane(pane, viewModel, state, darkTheme, Modifier.fillMaxSize())
-        if (state.path == null && !state.loading) {
-            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(24.dp),
-                ) {
-                    Text(
-                        "Choose a file in the explorer to start editing.",
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Button(onClick = onShowExplorer) { Text("Show explorer") }
+    Column(modifier) {
+        EditorTabBar(state.tabs, state.path, onActivate, onCloseTab)
+        if (findOpen && state.path != null) findBar()
+        androidx.compose.foundation.layout.Box(Modifier.weight(1f).fillMaxSize()) {
+            EditorPane(pane, viewModel, state, darkTheme, Modifier.fillMaxSize())
+            if (state.path == null && !state.loading) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(24.dp),
+                    ) {
+                        Text(
+                            "Choose a file in the explorer to start editing.",
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = onShowExplorer) { Text("Show explorer") }
+                    }
                 }
             }
+        }
+        if (state.path != null) {
+            Text(
+                listOfNotNull(
+                    state.language,
+                    if (state.settings.wordWrap) "wrap" else null,
+                    "tab ${state.settings.tabSize}",
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).testTag("editorStatus"),
+            )
         }
     }
 }
@@ -283,6 +453,9 @@ private fun Title(state: EditorState) {
 @Composable
 private fun OverflowMenu(
     hasFile: Boolean,
+    canSaveAll: Boolean,
+    onFindReplace: () -> Unit,
+    onSaveAll: () -> Unit,
     onCloseFile: () -> Unit,
     onSettings: () -> Unit,
     onCloseProject: () -> Unit,
@@ -294,7 +467,11 @@ private fun OverflowMenu(
             open = false
             action()
         }
-        if (hasFile) DropdownMenuItem(text = { Text("Close file") }, onClick = item(onCloseFile))
+        if (hasFile) {
+            DropdownMenuItem(text = { Text("Find and replace") }, onClick = item(onFindReplace))
+            DropdownMenuItem(text = { Text("Close tab") }, onClick = item(onCloseFile))
+        }
+        if (canSaveAll) DropdownMenuItem(text = { Text("Save all") }, onClick = item(onSaveAll))
         DropdownMenuItem(text = { Text("Settings") }, onClick = item(onSettings))
         DropdownMenuItem(text = { Text("Close project") }, onClick = item(onCloseProject))
     }

@@ -107,12 +107,14 @@ class UseCaseTest {
         files.createDirectory(1, RelativePath.parse("a"))
         files.put("a/x.txt", "x")
         editorState.active = RelativePath.parse("a/x.txt")
+        editorState.tabs += editorState.active!!
         editorState.drafts[editorState.active!!] = Draft(editorState.active!!, "d", false, "v")
 
         MoveEntryUseCase(files, editorState)(1, RelativePath.parse("a"), RelativePath.parse("b"))
 
         assertEquals("x", files.text("b/x.txt"))
         assertEquals("b/x.txt", editorState.active.toString())
+        assertEquals(listOf("b/x.txt"), editorState.tabs.map { it.toString() })
         assertEquals("d", editorState.drafts[RelativePath.parse("b/x.txt")]!!.text)
     }
 }

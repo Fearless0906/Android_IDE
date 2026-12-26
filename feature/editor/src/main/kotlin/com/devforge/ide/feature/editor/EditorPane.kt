@@ -119,10 +119,10 @@ internal fun EditorPane(
     LaunchedEffect(pane.ready, darkTheme) {
         if (pane.ready) pane.send(EditorCommand.Theme(darkTheme))
     }
-    LaunchedEffect(pane.ready, state.doc) {
-        if (pane.ready) pane.send(viewModel.openCommand())
+    LaunchedEffect(pane.ready, state.settings) {
+        if (pane.ready) pane.send(EditorCommand.Options.from(state.settings))
     }
-    LaunchedEffect(state.path?.name) {
-        state.path?.let { pane.send(EditorCommand.Rename(it.name)) }
+    LaunchedEffect(pane.ready, state.session) {
+        if (pane.ready) pane.send(viewModel.syncCommand())
     }
 }

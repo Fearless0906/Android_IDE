@@ -64,6 +64,7 @@ class WorkspaceFlowTest {
         waitForTitle("notes.py")
         assertTrue(File(projectDir, "notes.py").exists())
         waitForEditorModel("python")
+        compose.waitUntilAtLeastOneExists(hasTestTag("tab:notes.py"), timeout)
 
         typeInEditor("print('saved from Monaco')")
         waitForTitle("notes.py •")
@@ -71,6 +72,25 @@ class WorkspaceFlowTest {
         compose.onNodeWithTag("save").performClick()
         compose.waitUntil(timeout) { File(projectDir, "notes.py").readText() == "print('saved from Monaco')" }
         waitForTitle("notes.py")
+
+        openExplorer()
+        compose.onNodeWithTag("entry:index.html").performClick()
+        waitForTitle("index.html")
+        waitForEditorModel("html")
+        compose.waitUntilAtLeastOneExists(hasTestTag("tab:notes.py"), timeout)
+        compose.waitUntilAtLeastOneExists(hasTestTag("tab:index.html"), timeout)
+        compose.onNodeWithTag("tab:notes.py").performClick()
+        waitForTitle("notes.py")
+        waitForEditorModel("python")
+
+        compose.onNodeWithTag("find").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("findQuery"), timeout)
+        compose.onNodeWithTag("findQuery").performTextInput("saved")
+        compose.waitUntil(timeout) {
+            evaluate("monaco.editor.getEditors()[0].getSelection() ? monaco.editor.getModel().getValueInRange(monaco.editor.getEditors()[0].getSelection()) : ''")
+                .contains("saved")
+        }
+        compose.onNodeWithTag("findClose").performClick()
 
         openExplorer()
         renameEntry("notes.py", "main.py")
@@ -84,7 +104,8 @@ class WorkspaceFlowTest {
         compose.activityRule.scenario.recreate()
         waitForTitle("main.py")
         waitForEditorModel("python")
-        assertEquals("print('saved from Monaco')", evaluate("monaco.editor.getModels()[0].getValue()"))
+        compose.waitUntilAtLeastOneExists(hasTestTag("tab:index.html"), timeout)
+        assertEquals("print('saved from Monaco')", evaluate("monaco.editor.getEditors()[0].getModel().getValue()"))
     }
 
     private fun openExplorer() {
@@ -127,8 +148,8 @@ class WorkspaceFlowTest {
     private fun waitForEditorModel(language: String) {
         compose.waitUntil(timeout) {
             evaluate(
-                "(window.monaco && monaco.editor.getModels().length === 1) " +
-                    "? monaco.editor.getModels()[0].getLanguageId() : ''",
+                "(window.monaco && monaco.editor.getEditors()[0] && monaco.editor.getEditors()[0].getModel()) " +
+                    "? monaco.editor.getEditors()[0].getModel().getLanguageId() : ''",
             ) == language
         }
     }

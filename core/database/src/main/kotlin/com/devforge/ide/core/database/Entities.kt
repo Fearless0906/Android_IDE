@@ -26,7 +26,7 @@ data class ProjectEntity(
     val lastOpenedAt: Long,
 )
 
-/** Open editor files per project. Phase 1 keeps only the active one. */
+/** Open editor files per project, in tab order. Exactly one tab is active. */
 @Entity(
     tableName = "editor_tabs",
     primaryKeys = ["projectId", "path"],

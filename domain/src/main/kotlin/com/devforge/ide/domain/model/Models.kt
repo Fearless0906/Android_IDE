@@ -4,6 +4,30 @@ import com.devforge.ide.core.security.RelativePath
 
 enum class ThemeMode { DARK, LIGHT, SYSTEM }
 
+enum class MinimapMode { AUTO, ON, OFF }
+
+/** Editor appearance and behaviour. Values are clamped by [normalized]. */
+data class EditorSettings(
+    val fontSize: Int = 14,
+    val wordWrap: Boolean = true,
+    val minimap: MinimapMode = MinimapMode.AUTO,
+    val tabSize: Int = 4,
+    val insertSpaces: Boolean = true,
+    val autoSave: Boolean = false,
+    val lineNumbers: Boolean = true,
+) {
+    fun normalized() = copy(
+        fontSize = fontSize.coerceIn(MIN_FONT_SIZE, MAX_FONT_SIZE),
+        tabSize = if (tabSize in TAB_SIZES) tabSize else 4,
+    )
+
+    companion object {
+        const val MIN_FONT_SIZE = 10
+        const val MAX_FONT_SIZE = 28
+        val TAB_SIZES = listOf(2, 4, 8)
+    }
+}
+
 sealed interface ProjectLocation {
     /** A directory under the app's private project folder. */
     data class AppStorage(val directoryName: String) : ProjectLocation

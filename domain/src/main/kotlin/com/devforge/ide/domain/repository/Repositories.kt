@@ -2,6 +2,7 @@ package com.devforge.ide.domain.repository
 
 import com.devforge.ide.core.security.RelativePath
 import com.devforge.ide.domain.model.Draft
+import com.devforge.ide.domain.model.EditorSettings
 import com.devforge.ide.domain.model.FileNode
 import com.devforge.ide.domain.model.Project
 import com.devforge.ide.domain.model.ThemeMode
@@ -55,11 +56,15 @@ interface ProjectFilesRepository {
     suspend fun delete(projectId: Long, path: RelativePath)
 }
 
-/** The open file and unsaved changes of each project. */
+/** Open editor tabs and unsaved changes of each project. */
 interface EditorStateRepository {
+    /** Open tabs in display order. */
+    suspend fun openTabs(projectId: Long): List<RelativePath>
+
     suspend fun activeFile(projectId: Long): RelativePath?
 
-    suspend fun setActiveFile(projectId: Long, path: RelativePath?)
+    /** Replaces the stored tab list. [active] must be in [paths], or null when [paths] is empty. */
+    suspend fun setOpenTabs(projectId: Long, paths: List<RelativePath>, active: RelativePath?)
 
     suspend fun draft(projectId: Long, path: RelativePath): Draft?
 
@@ -79,5 +84,9 @@ interface EditorStateRepository {
 interface SettingsRepository {
     val themeMode: Flow<ThemeMode>
 
+    val editorSettings: Flow<EditorSettings>
+
     suspend fun setThemeMode(mode: ThemeMode)
+
+    suspend fun setEditorSettings(settings: EditorSettings)
 }
