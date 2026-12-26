@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="devforge_background">#111318</color>
+    <color name="devforge_accent">#4F8CFF</color>
+
+    <!-- Window colors shown before Compose draws; dark matches the default theme. -->
+    <style name="Theme.DevForge" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/devforge_background</item>
+        <item name="android:colorBackground">@color/devforge_background</item>
+        <item name="android:colorAccent">@color/devforge_accent</item>
+    </style>
+</resources>
