@@ -1,8 +1,56 @@
 # Development
 
+## Phase 2 — Code editor
+
+Status: implemented. On-device editing was still not verified on this VM; see Known limitations.
+
+### Done
+
+- Monaco language detection from the file name, with highlighting from the bundled language grammars
+- Multiple editor tabs: open, switch, close, dirty markers, restore after process death
+- Save, Save all, and optional auto-save
+- Find and replace in the current file (match case, whole word, regex, replace one / all)
+- Editor settings: font size, word wrap, line numbers, tab size, insert spaces, minimap, auto-save
+- Closing a dirty tab asks to save, discard, or cancel
+- Phase 1 project, explorer, draft, and conflict behaviour kept
+
+### Not in Phase 2
+
+Terminal, runtimes, live preview, Git, search across files, command palette. No placeholder controls for those.
+
+### Verification on 26 Dec 2026 (Asia/Manila)
+
+Host: Linux VM without `/dev/kvm`. Nested virtualization is off, so the emulator ran under TCG (`ANDROID_I_WANT_MY_TCG=yes`). Emulator 37.3.10, API 34 Google APIs x86_64, System WebView 113.0.5672.136.
+
+| Check | Result |
+| --- | --- |
+| `./gradlew testDebugUnitTest :core:security:test :domain:test` | 48 tests, 0 failures |
+| `./gradlew lintDebug` | 0 errors |
+| `./gradlew :app:assembleDebug` | Passed |
+| APK `targetSdkVersion` | 28 |
+| Debug APK install | Passed, after package manager came up |
+| Launch DevForge, open a file, type, save, tabs, find/replace, editor settings | Not verified |
+| `:app:connectedDebugAndroidTest` and other instrumented tests | Not run: the guest never finished booting |
+| Desktop Chrome load of the bundled editor page | Passed: Python/HTML highlighting, two models, find, replace, font size |
+
+The API 34 guest never set `sys.boot_completed`. `system_server` was killed by Watchdog while granting default permissions, then restarted, and `am start` later failed with `Too early to start activity`. `screencap` showed a black 1080×2400 frame. The debug APK did install once Package Manager was briefly available.
+
+Desktop Chrome 157 ran the same editor assets with a stubbed bridge. That checks the Monaco page, not the Android WebView, tabs UI, or file save path.
+
+### Known limitations
+
+- On-device editing, saving, tabs, find/replace, and editor settings were not exercised in the Android UI on this VM.
+- Instrumented tests (`WorkspaceFlowTest`, filesystem, Room) were not run here.
+- No real device and no tablet hardware were available.
+- `targetSdk` 28 is intentional for later runtime execution. See ARCHITECTURE.md.
+
+### Next phase
+
+Phase 3: xterm.js, a real local shell, sessions, command execution, and process management.
+
 ## Phase 1 — Foundation
 
-Status: implemented. On-device editing was not verified on the emulator used for this work; see Known limitations.
+Status: implemented. On-device editing was not verified on the emulator used for that work.
 
 ### Done
 
@@ -17,37 +65,3 @@ Status: implemented. On-device editing was not verified on the emulator used for
 - Monaco 0.58.0 bundled in the APK, served offline, restricted message bridge
 - Unsaved drafts, save-conflict detection, recovery of the project list after restart
 - Settings: Dark, Light, Follow system
-
-### Not in Phase 1
-
-Terminal, runtimes, live preview, Git, search across files, editor tabs, find/replace, command palette. No placeholder controls for those.
-
-### Verification on 26 Dec 2026 (Asia/Manila)
-
-Host: Linux VM without `/dev/kvm`. Emulator: API 34, software TCG, Android Emulator 36.1.9, System WebView 113.0.5672.136.
-
-| Check | Result |
-| --- | --- |
-| `./gradlew testDebugUnitTest :core:security:test :domain:test` | 39 tests, 0 failures |
-| `:core:filesystem:connectedDebugAndroidTest` | 8 tests, 0 failures |
-| `:data:connectedDebugAndroidTest` | 7 tests, 0 failures |
-| `:app:connectedDebugAndroidTest` (`WorkspaceFlowTest`) | Failed: Monaco model never appeared within 180 s |
-| `./gradlew lintDebug` | 0 errors |
-| Debug APK install and launch | Passed |
-| Create project, explorer create/rename/delete | Passed; files matched on disk |
-| SAF import of `Documents/device-site` | Passed |
-| Light theme, project list after force-stop | Passed |
-| Open a file in Monaco, type, undo/redo, save | Not verified: WebView renderer crashed |
-
-The renderer crash is in the emulator, not only in DevForge. A one-line HTML page in the system WebView shell died at the same `libwebviewchromium.so` check. Guest `phaddd` with the same source and destination register returns the wrong result under this TCG emulator (`3 7 10 14` instead of `3 7 3 7`). Emulator 37.3.10 and 36.1.9 both showed that. Desktop Chromium 113 ran the same editor page correctly.
-
-### Known limitations
-
-- Editing, saving, undo/redo, and draft restore through the on-device editor were not exercised on this emulator. Unit tests cover the editor view-model, including draft restore and save conflicts.
-- No real device and no tablet hardware were available. The two-pane layout at 600 dp was not checked on a tablet.
-- Android 8–10 devices and WebView versions older than the message-listener API were not tested. An API 30 image ships WebView 83, which cannot parse Monaco 0.58.
-- `targetSdk` 28 is intentional for later runtime execution. See ARCHITECTURE.md.
-
-### Next phase
-
-Phase 2: editor tabs, find/replace, and editor settings, on top of the existing Monaco bridge.

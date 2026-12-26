@@ -2,9 +2,11 @@ package com.devforge.ide.feature.editor
 
 import androidx.lifecycle.SavedStateHandle
 import com.devforge.ide.core.security.RelativePath
+import com.devforge.ide.domain.model.EditorSettings
 import com.devforge.ide.domain.testing.FakeEditorState
 import com.devforge.ide.domain.testing.FakeProjectFiles
 import com.devforge.ide.domain.testing.FakeProjects
+import com.devforge.ide.domain.testing.FakeSettings
 import com.devforge.ide.domain.usecase.OpenDocumentUseCase
 import com.devforge.ide.domain.usecase.SaveDocumentUseCase
 import kotlinx.coroutines.CoroutineScope
@@ -26,14 +28,17 @@ class EditorViewModelTest {
     private val dispatcher = UnconfinedTestDispatcher()
     private val files = FakeProjectFiles()
     private val editorState = FakeEditorState()
+    private val settings = FakeSettings()
     private val projects = FakeProjects().apply { add("demo") }
     private val main = RelativePath.parse("main.py")
+    private val other = RelativePath.parse("other.py")
 
     @Before
     fun setUp() {
         Dispatchers.setMain(dispatcher)
         files.put("main.py", "print(1)\n")
         files.put("other.py", "other")
+        files.put("index.html", "<h1>Hi</h1>")
     }
 
     @After
@@ -44,17 +49,29 @@ class EditorViewModelTest {
         projects,
         files,
         editorState,
+        settings,
         OpenDocumentUseCase(files),
         SaveDocumentUseCase(files),
         CoroutineScope(dispatcher),
     )
 
+    private fun EditorViewModel.activeDoc(): EditorCommand.Sync.Document {
+        val sync = openCommand() as EditorCommand.Sync
+        return sync.documents.single()
+    }
+
     /** Opens [path] and reports back the way the editor page does. */
     private fun EditorViewModel.openInEditor(path: RelativePath): Int {
         open(path)
-        val command = openCommand() as EditorCommand.Open
-        onMessage(EditorMessage.Opened(command.doc, command.text, "python"))
-        return command.doc
+        val document = activeDoc()
+        onMessage(EditorMessage.Opened(document.doc, document.text, languageOf(path.name)))
+        return document.doc
+    }
+
+    private fun languageOf(name: String) = when {
+        name.endsWith(".py") -> "python"
+        name.endsWith(".html") -> "html"
+        else -> "plaintext"
     }
 
     private fun EditorViewModel.type(doc: Int, text: String) =
@@ -125,7 +142,7 @@ class EditorViewModelTest {
         viewModel.reload()
         viewModel.type(doc, "mine, still in the debounce window")
 
-        assertEquals("theirs", (viewModel.openCommand() as EditorCommand.Open).text)
+        assertEquals("theirs", viewModel.activeDoc().text)
         assertNull(editorState.drafts[main])
     }
 
@@ -135,9 +152,9 @@ class EditorViewModelTest {
 
         val restarted = viewModel()
 
-        val command = restarted.openCommand() as EditorCommand.Open
-        assertEquals("unsaved work", command.text)
-        restarted.onMessage(EditorMessage.Opened(command.doc, command.text, "python"))
+        val document = restarted.activeDoc()
+        assertEquals("unsaved work", document.text)
+        restarted.onMessage(EditorMessage.Opened(document.doc, document.text, "python"))
         assertTrue(restarted.state.value.dirty)
         assertEquals("print(1)\n", files.text("main.py"))
     }
@@ -147,7 +164,7 @@ class EditorViewModelTest {
         files.put("main.py", "a\r\nb\n")
         val viewModel = viewModel()
         viewModel.open(main)
-        val doc = (viewModel.openCommand() as EditorCommand.Open).doc
+        val doc = viewModel.activeDoc().doc
 
         viewModel.onMessage(EditorMessage.Opened(doc, "a\r\nb\r\n", "python"))
 
@@ -156,15 +173,104 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun `opening a second file keeps the first tab and its draft`() {
+        val viewModel = viewModel()
+        val doc = viewModel.openInEditor(main)
+        viewModel.type(doc, "typed just before switching")
+        viewModel.openInEditor(other)
+
+        assertEquals(listOf(main, other), viewModel.state.value.tabs.map { it.path })
+        assertEquals(other, viewModel.state.value.path)
+        assertEquals("typed just before switching", editorState.drafts[main]!!.text)
+        assertFalse(viewModel.state.value.dirty)
+        assertEquals(listOf(main, other), editorState.tabs)
+    }
+
+    @Test
+    fun `switching back to an open tab restores that buffer`() {
+        val viewModel = viewModel()
+        val first = viewModel.openInEditor(main)
+        viewModel.type(first, "print(2)\n")
+        viewModel.openInEditor(other)
+
+        viewModel.activate(main)
+
+        assertEquals(main, viewModel.state.value.path)
+        assertEquals("print(2)\n", viewModel.activeDoc().text)
+        assertTrue(viewModel.state.value.dirty)
+        assertEquals(2, viewModel.syncCommand().documents.size)
+    }
+
+    @Test
+    fun `closing a clean tab leaves the other file open`() {
+        val viewModel = viewModel()
+        viewModel.openInEditor(main)
+        viewModel.openInEditor(other)
+
+        viewModel.requestClose(other)
+
+        assertEquals(listOf(main), viewModel.state.value.tabs.map { it.path })
+        assertEquals(main, viewModel.state.value.path)
+        assertNull(viewModel.state.value.pendingClose)
+    }
+
+    @Test
+    fun `closing a dirty tab asks first and can discard`() {
+        val viewModel = viewModel()
+        val doc = viewModel.openInEditor(main)
+        viewModel.type(doc, "edit")
+
+        viewModel.requestClose(main)
+        assertEquals(main, viewModel.state.value.pendingClose)
+
+        viewModel.confirmClose(save = false)
+
+        assertTrue(viewModel.state.value.tabs.isEmpty())
+        assertNull(viewModel.state.value.path)
+        assertNull(editorState.drafts[main])
+        assertEquals("print(1)\n", files.text("main.py"))
+    }
+
+    @Test
+    fun `save all writes every dirty tab`() {
+        val viewModel = viewModel()
+        val first = viewModel.openInEditor(main)
+        viewModel.type(first, "print(9)\n")
+        val second = viewModel.openInEditor(other)
+        viewModel.type(second, "changed")
+
+        viewModel.saveAll()
+
+        assertEquals("print(9)\n", files.text("main.py"))
+        assertEquals("changed", files.text("other.py"))
+        assertFalse(viewModel.state.value.tabs.any { it.dirty })
+    }
+
+    @Test
+    fun `open tabs come back after the process dies`() {
+        viewModel().run {
+            openInEditor(main)
+            openInEditor(other)
+        }
+
+        val restarted = viewModel()
+
+        assertEquals(listOf(main, other), restarted.state.value.tabs.map { it.path })
+        assertEquals(other, restarted.state.value.path)
+        assertEquals(2, restarted.syncCommand().documents.size)
+    }
+
+    @Test
     fun `a change arriving after switching files is kept for the old file`() {
         val viewModel = viewModel()
         val doc = viewModel.openInEditor(main)
-        viewModel.openInEditor(RelativePath.parse("other.py"))
+        viewModel.openInEditor(other)
 
         viewModel.type(doc, "typed just before switching")
 
         assertEquals("typed just before switching", editorState.drafts[main]!!.text)
         assertFalse(viewModel.state.value.dirty)
+        assertTrue(viewModel.state.value.tabs.first { it.path == main }.dirty)
     }
 
     @Test
@@ -178,7 +284,19 @@ class EditorViewModelTest {
 
         assertNull(viewModel.state.value.path)
         assertNull(editorState.drafts[main])
-        assertEquals(EditorCommand.Close, viewModel.openCommand())
+        assertTrue(viewModel.syncCommand().documents.isEmpty())
+    }
+
+    @Test
+    fun `deleting one open file leaves the other tab`() {
+        val viewModel = viewModel()
+        viewModel.openInEditor(main)
+        viewModel.openInEditor(other)
+
+        viewModel.onDeleted(other)
+
+        assertEquals(listOf(main), viewModel.state.value.tabs.map { it.path })
+        assertEquals(main, viewModel.state.value.path)
     }
 
     @Test
@@ -193,6 +311,7 @@ class EditorViewModelTest {
         assertEquals(renamed, viewModel.state.value.path)
         assertEquals("edit", editorState.drafts[renamed]!!.text)
         assertNull(editorState.drafts[main])
+        assertEquals(listOf(renamed), viewModel.state.value.tabs.map { it.path })
     }
 
     @Test
@@ -205,6 +324,21 @@ class EditorViewModelTest {
 
         assertEquals(main, viewModel.state.value.path)
         assertTrue(viewModel.state.value.message!!.contains("not a UTF-8 text file"))
+    }
+
+    @Test
+    fun `auto-save writes after edits when the setting is on`() {
+        settings.let {
+            kotlinx.coroutines.runBlocking { it.setEditorSettings(EditorSettings(autoSave = true)) }
+        }
+        val viewModel = viewModel()
+        val doc = viewModel.openInEditor(main)
+        viewModel.type(doc, "print(3)\n")
+        dispatcher.scheduler.advanceTimeBy(1_000)
+        dispatcher.scheduler.runCurrent()
+
+        assertEquals("print(3)\n", files.text("main.py"))
+        assertFalse(viewModel.state.value.dirty)
     }
 
     @Test

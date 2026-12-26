@@ -1,9 +1,10 @@
 # DevForge IDE
 
-DevForge IDE is a standalone Android code editor. Phase 1 (version 0.1.0) covers project management, a file explorer, and an offline Monaco editor. Later phases add a terminal, local runtimes, live preview, and Git.
+DevForge IDE is a standalone Android code editor. Phase 2 (version 0.1.0) covers project management, a file explorer, and an offline Monaco editor with syntax highlighting, tabs, save, find/replace, and editor settings. Later phases add a terminal, local runtimes, live preview, and Git.
 
 - Package: `com.devforge.ide`
 - Minimum Android: 8.0 (API 26)
+- Target SDK: 28 (direct APK; see [ARCHITECTURE.md](ARCHITECTURE.md))
 - Distribution: direct APK (not Google Play)
 
 ## Requirements
@@ -54,4 +55,4 @@ Instrumented tests need a connected device or emulator:
 
 ## Project layout
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map, storage model, editor bridge, and the `targetSdk` decision. See [DEVELOPMENT.md](DEVELOPMENT.md) for Phase 1 progress.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map, storage model, editor bridge, and the `targetSdk` decision. See [DEVELOPMENT.md](DEVELOPMENT.md) for progress.

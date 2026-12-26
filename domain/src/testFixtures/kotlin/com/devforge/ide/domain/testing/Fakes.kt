@@ -3,12 +3,15 @@ package com.devforge.ide.domain.testing
 import com.devforge.ide.core.common.FileOperationException
 import com.devforge.ide.core.security.RelativePath
 import com.devforge.ide.domain.model.Draft
+import com.devforge.ide.domain.model.EditorSettings
 import com.devforge.ide.domain.model.FileNode
 import com.devforge.ide.domain.model.Project
 import com.devforge.ide.domain.model.ProjectLocation
+import com.devforge.ide.domain.model.ThemeMode
 import com.devforge.ide.domain.repository.EditorStateRepository
 import com.devforge.ide.domain.repository.ProjectFilesRepository
 import com.devforge.ide.domain.repository.ProjectRepository
+import com.devforge.ide.domain.repository.SettingsRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -75,12 +78,17 @@ class FakeProjectFiles : ProjectFilesRepository {
 
 class FakeEditorState : EditorStateRepository {
     val drafts = mutableMapOf<RelativePath, Draft>()
+    val tabs = mutableListOf<RelativePath>()
     var active: RelativePath? = null
+
+    override suspend fun openTabs(projectId: Long) = tabs.toList()
 
     override suspend fun activeFile(projectId: Long) = active
 
-    override suspend fun setActiveFile(projectId: Long, path: RelativePath?) {
-        active = path
+    override suspend fun setOpenTabs(projectId: Long, paths: List<RelativePath>, active: RelativePath?) {
+        tabs.clear()
+        tabs += paths.distinct()
+        this.active = active?.takeIf { it in tabs } ?: tabs.firstOrNull()
     }
 
     override suspend fun draft(projectId: Long, path: RelativePath) = drafts[path]
@@ -94,7 +102,11 @@ class FakeEditorState : EditorStateRepository {
     }
 
     override suspend fun onMoved(projectId: Long, from: RelativePath, to: RelativePath) {
+        val rewritten = tabs.map { if (it.isSameOrInside(from)) it.rebase(from, to) else it }.distinct()
+        tabs.clear()
+        tabs += rewritten
         active = active?.let { if (it.isSameOrInside(from)) it.rebase(from, to) else it }
+            ?.takeIf { it in tabs } ?: tabs.firstOrNull()
         drafts.keys.filter { it.isSameOrInside(from) }.forEach {
             val moved = it.rebase(from, to)
             drafts[moved] = drafts.remove(it)!!.copy(path = moved)
@@ -102,13 +114,31 @@ class FakeEditorState : EditorStateRepository {
     }
 
     override suspend fun onDeleted(projectId: Long, path: RelativePath) {
-        if (active?.isSameOrInside(path) == true) active = null
+        tabs.removeAll { it.isSameOrInside(path) }
+        if (active?.isSameOrInside(path) == true) active = tabs.firstOrNull()
         drafts.keys.removeAll { it.isSameOrInside(path) }
     }
 
     override suspend fun clearProject(projectId: Long) {
         active = null
+        tabs.clear()
         drafts.clear()
+    }
+}
+
+class FakeSettings : SettingsRepository {
+    private val theme = MutableStateFlow(ThemeMode.DARK)
+    private val editor = MutableStateFlow(EditorSettings())
+
+    override val themeMode: Flow<ThemeMode> = theme
+    override val editorSettings: Flow<EditorSettings> = editor
+
+    override suspend fun setThemeMode(mode: ThemeMode) {
+        theme.value = mode
+    }
+
+    override suspend fun setEditorSettings(settings: EditorSettings) {
+        editor.value = settings.normalized()
     }
 }
 

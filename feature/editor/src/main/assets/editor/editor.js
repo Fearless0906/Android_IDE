@@ -1,5 +1,5 @@
 // Host page for Monaco. The only channel to the app is `devforgeBridge`, which carries
-// JSON messages about the open buffer. No file, process or network API is exposed here.
+// JSON messages about the open buffers. No file, process or network API is exposed here.
 (function () {
   "use strict";
 
@@ -8,8 +8,43 @@
   const post = (message) => bridge.postMessage(JSON.stringify(message));
 
   let editor = null;
-  let current = null; // { doc, model, subscription }
+  const documents = new Map(); // doc -> { doc, fileName, model, subscription }
+  let current = null;
   let changeTimer = null;
+  let options = {
+    fontSize: 14,
+    wordWrap: true,
+    minimap: "auto",
+    tabSize: 4,
+    insertSpaces: true,
+    lineNumbers: true,
+  };
+  let findState = {
+    query: "",
+    matchCase: false,
+    wholeWord: false,
+    regex: false,
+    matches: [],
+    index: -1,
+  };
+
+  self.MonacoEnvironment = {
+    getWorkerUrl: function () {
+      return "./monaco/vs/base/worker/workerMain.js";
+    },
+  };
+
+  function languageFor(fileName) {
+    const lower = fileName.toLowerCase();
+    const dot = lower.lastIndexOf(".");
+    const extension = dot >= 0 ? lower.slice(dot) : "";
+    const match = monaco.languages.getLanguages().find(
+      (candidate) =>
+        (candidate.filenames || []).some((name) => name.toLowerCase() === lower) ||
+        (candidate.extensions || []).some((ext) => ext.toLowerCase() === extension),
+    );
+    return match ? match.id : "plaintext";
+  }
 
   function reportChange() {
     clearTimeout(changeTimer);
@@ -29,42 +64,81 @@
     if (changeTimer !== null) reportChange();
   }
 
-  function closeDocument() {
-    flushPendingChange();
-    if (!current) return;
-    current.subscription.dispose();
-    editor.setModel(null);
-    current.model.dispose();
-    current = null;
-  }
-
-  // The file name in the model URI lets Monaco pick the language from the extension.
   function modelUri(doc, fileName) {
     return monaco.Uri.from({ scheme: "file", path: "/" + doc + "/" + fileName });
   }
 
+  function applyModelOptions(model) {
+    model.updateOptions({
+      tabSize: options.tabSize,
+      insertSpaces: options.insertSpaces,
+    });
+  }
+
   function openDocument(doc, fileName, text) {
-    closeDocument();
-    const model = monaco.editor.createModel(text, undefined, modelUri(doc, fileName));
+    if (documents.has(doc)) return documents.get(doc);
+    const language = languageFor(fileName);
+    const model = monaco.editor.createModel(text, language, modelUri(doc, fileName));
+    applyModelOptions(model);
     const subscription = model.onDidChangeContent(() => {
+      if (!current || current.doc !== doc) return;
       clearTimeout(changeTimer);
       changeTimer = setTimeout(reportChange, CHANGE_DELAY_MS);
     });
-    current = { doc, model, subscription };
-    editor.setModel(model);
-    // Monaco normalises mixed line endings, so report the text it will actually hold.
-    post({ type: "opened", doc, text: model.getValue(), language: model.getLanguageId() });
+    const entry = { doc, fileName, model, subscription };
+    documents.set(doc, entry);
+    return entry;
   }
 
-  function renameDocument(fileName) {
-    if (!current) return;
-    const extension = "." + fileName.split(".").pop().toLowerCase();
-    const language = monaco.languages.getLanguages().find(
-      (candidate) =>
-        (candidate.filenames || []).includes(fileName) ||
-        (candidate.extensions || []).includes(extension),
-    );
-    monaco.editor.setModelLanguage(current.model, language ? language.id : "plaintext");
+  function closeDocument(doc) {
+    const entry = documents.get(doc);
+    if (!entry) return;
+    if (current && current.doc === doc) {
+      flushPendingChange();
+      editor.setModel(null);
+      current = null;
+    }
+    entry.subscription.dispose();
+    entry.model.dispose();
+    documents.delete(doc);
+  }
+
+  function activate(doc) {
+    flushPendingChange();
+    const entry = documents.get(doc);
+    if (!entry) {
+      editor.setModel(null);
+      current = null;
+      return;
+    }
+    current = entry;
+    editor.setModel(entry.model);
+    post({
+      type: "opened",
+      doc: entry.doc,
+      text: entry.model.getValue(),
+      language: entry.model.getLanguageId(),
+      canUndo: entry.model.canUndo(),
+      canRedo: entry.model.canRedo(),
+    });
+    refreshFind(false);
+  }
+
+  function renameDocument(doc, fileName) {
+    const entry = documents.get(doc);
+    if (!entry) return;
+    entry.fileName = fileName;
+    monaco.editor.setModelLanguage(entry.model, languageFor(fileName));
+    if (current && current.doc === doc) {
+      post({
+        type: "opened",
+        doc: entry.doc,
+        text: entry.model.getValue(),
+        language: entry.model.getLanguageId(),
+        canUndo: entry.model.canUndo(),
+        canRedo: entry.model.canRedo(),
+      });
+    }
   }
 
   function setTheme(dark) {
@@ -72,24 +146,178 @@
     document.body.classList.toggle("light", !dark);
   }
 
+  function minimapEnabled() {
+    if (options.minimap === "on") return true;
+    if (options.minimap === "off") return false;
+    return window.innerWidth >= 900;
+  }
+
+  function applyOptions(next) {
+    options = Object.assign(options, next);
+    if (!editor) return;
+    editor.updateOptions({
+      fontSize: options.fontSize,
+      wordWrap: options.wordWrap ? "on" : "off",
+      minimap: { enabled: minimapEnabled() },
+      tabSize: options.tabSize,
+      insertSpaces: options.insertSpaces,
+      lineNumbers: options.lineNumbers ? "on" : "off",
+    });
+    documents.forEach((entry) => applyModelOptions(entry.model));
+  }
+
   function save() {
     flushPendingChange();
     if (current) post({ type: "save", doc: current.doc, text: current.model.getValue() });
   }
 
+  function collectMatches() {
+    if (!current || !findState.query) return [];
+    try {
+      return current.model.findMatches(
+        findState.query,
+        false,
+        findState.regex,
+        findState.matchCase,
+        findState.wholeWord ? "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?" : null,
+        true,
+      );
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function reportFind() {
+    post({ type: "findResult", matches: findState.matches.length, index: findState.index });
+  }
+
+  function revealMatch() {
+    const match = findState.matches[findState.index];
+    if (!match || !editor) return;
+    editor.setSelection(match.range);
+    editor.revealRangeInCenter(match.range);
+    editor.focus();
+  }
+
+  function refreshFind(move) {
+    findState.matches = collectMatches();
+    if (findState.matches.length === 0) {
+      findState.index = -1;
+    } else if (move) {
+      const position = editor.getPosition();
+      let next = 0;
+      if (position) {
+        next = findState.matches.findIndex((match) =>
+          match.range.startLineNumber > position.lineNumber ||
+          (match.range.startLineNumber === position.lineNumber &&
+            match.range.startColumn >= position.column),
+        );
+        if (next < 0) next = 0;
+      }
+      findState.index = next;
+      revealMatch();
+    } else if (findState.index >= findState.matches.length) {
+      findState.index = findState.matches.length - 1;
+    }
+    reportFind();
+  }
+
+  function find(message) {
+    findState.query = message.query || "";
+    findState.matchCase = !!message.matchCase;
+    findState.wholeWord = !!message.wholeWord;
+    findState.regex = !!message.regex;
+    findState.matches = collectMatches();
+    if (!findState.query || findState.matches.length === 0) {
+      findState.index = -1;
+      reportFind();
+      return;
+    }
+    if (message.backwards) {
+      findState.index = findState.index < 0
+        ? findState.matches.length - 1
+        : (findState.index - 1 + findState.matches.length) % findState.matches.length;
+    } else if (message.advance) {
+      findState.index = findState.index < 0 ? 0 : (findState.index + 1) % findState.matches.length;
+    } else if (findState.index < 0) {
+      findState.index = 0;
+    } else {
+      findState.index = Math.min(findState.index, findState.matches.length - 1);
+    }
+    revealMatch();
+    reportFind();
+  }
+
+  function replacementFor(match, replacement, regex) {
+    if (!regex) return replacement;
+    const text = current.model.getValueInRange(match.range);
+    try {
+      return text.replace(new RegExp(findState.query, findState.matchCase ? "" : "i"), replacement);
+    } catch (error) {
+      return replacement;
+    }
+  }
+
+  function replace(message) {
+    findState.query = message.query || "";
+    findState.matchCase = !!message.matchCase;
+    findState.wholeWord = !!message.wholeWord;
+    findState.regex = !!message.regex;
+    findState.matches = collectMatches();
+    if (!current || findState.matches.length === 0) {
+      findState.index = -1;
+      reportFind();
+      return;
+    }
+    if (message.all) {
+      const edits = findState.matches.map((match) => ({
+        range: match.range,
+        text: replacementFor(match, message.replacement || "", findState.regex),
+      }));
+      editor.executeEdits("devforge-replace", edits);
+    } else {
+      if (findState.index < 0) findState.index = 0;
+      const match = findState.matches[findState.index];
+      editor.executeEdits("devforge-replace", [{
+        range: match.range,
+        text: replacementFor(match, message.replacement || "", findState.regex),
+      }]);
+    }
+    findState.matches = collectMatches();
+    if (findState.matches.length === 0) findState.index = -1;
+    else findState.index = Math.min(Math.max(findState.index, 0), findState.matches.length - 1);
+    if (findState.index >= 0) revealMatch();
+    reportFind();
+  }
+
+  function sync(message) {
+    flushPendingChange();
+    const keep = new Set((message.documents || []).map((document) => document.doc));
+    Array.from(documents.keys()).forEach((doc) => {
+      if (!keep.has(doc)) closeDocument(doc);
+    });
+    (message.documents || []).forEach((document) => {
+      const existing = documents.get(document.doc);
+      if (!existing) openDocument(document.doc, document.fileName, document.text);
+      else if (existing.fileName !== document.fileName) renameDocument(document.doc, document.fileName);
+    });
+    if (message.activeDoc) activate(message.activeDoc);
+    else {
+      editor.setModel(null);
+      current = null;
+    }
+  }
+
   function handle(message) {
     switch (message.type) {
-      case "open":
-        openDocument(message.doc, message.fileName, message.text);
-        break;
-      case "close":
-        closeDocument();
-        break;
-      case "rename":
-        renameDocument(message.fileName);
+      case "sync":
+        sync(message);
         break;
       case "theme":
         setTheme(message.dark);
+        break;
+      case "options":
+        applyOptions(message);
         break;
       case "undo":
       case "redo":
@@ -102,6 +330,12 @@
       case "flush":
         flushPendingChange();
         post({ type: "flushed", id: message.id });
+        break;
+      case "find":
+        find(message);
+        break;
+      case "replace":
+        replace(message);
         break;
     }
   }
@@ -135,19 +369,29 @@
       model: null,
       theme: "devforge-dark",
       automaticLayout: true,
-      // The hidden-textarea input path is the reliable one with Android keyboards.
       editContext: false,
-      fontSize: 14,
+      fontSize: options.fontSize,
       lineNumbersMinChars: 3,
-      minimap: { enabled: window.innerWidth >= 900 },
+      minimap: { enabled: minimapEnabled() },
       scrollBeyondLastLine: false,
       fixedOverflowWidgets: true,
       renderWhitespace: "selection",
       bracketPairColorization: { enabled: true },
       autoIndent: "full",
       folding: true,
+      wordWrap: options.wordWrap ? "on" : "off",
+      tabSize: options.tabSize,
+      insertSpaces: options.insertSpaces,
+      find: { addExtraSpaceOnTop: false, seedSearchStringFromSelection: "selection" },
     });
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, save);
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF, () => {
+      post({ type: "findShortcut" });
+    });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyH, () => {
+      post({ type: "findShortcut" });
+    });
+    window.addEventListener("resize", () => applyOptions({}));
     bridge.onmessage = (event) => handle(JSON.parse(event.data));
     post({ type: "ready" });
   }

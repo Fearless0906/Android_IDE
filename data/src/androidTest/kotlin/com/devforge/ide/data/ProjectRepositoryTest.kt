@@ -182,13 +182,14 @@ class ProjectRepositoryTest {
     @Test
     fun projectsOpenFileAndDraftsSurviveARestart() = runBlocking {
         val project = CreateProjectUseCase(projects, files)("keep", ProjectTemplate.WEB)
-        editorState.setActiveFile(project.id, path("script.js"))
+        editorState.setOpenTabs(project.id, listOf(path("index.html"), path("script.js")), path("script.js"))
         editorState.saveDraft(project.id, Draft(path("script.js"), "unsaved", false, "v1"))
         database.close()
 
         start()
 
         assertEquals(listOf("keep"), projects.observeProjects().first().map { it.name })
+        assertEquals(listOf(path("index.html"), path("script.js")), editorState.openTabs(project.id))
         assertEquals(path("script.js"), editorState.activeFile(project.id))
         assertEquals("unsaved", editorState.draft(project.id, path("script.js"))?.text)
     }
@@ -198,18 +199,20 @@ class ProjectRepositoryTest {
         val project = CreateProjectUseCase(projects, files)("moves", ProjectTemplate.EMPTY)
         files.createDirectory(project.id, path("a"))
         files.createFile(project.id, path("a/x.txt"))
-        editorState.setActiveFile(project.id, path("a/x.txt"))
+        editorState.setOpenTabs(project.id, listOf(path("a/x.txt")), path("a/x.txt"))
         editorState.saveDraft(project.id, Draft(path("a/x.txt"), "draft", false, "v1"))
 
         MoveEntryUseCase(files, editorState)(project.id, path("a"), path("b"))
 
         assertEquals(path("b/x.txt"), editorState.activeFile(project.id))
+        assertEquals(listOf(path("b/x.txt")), editorState.openTabs(project.id))
         assertEquals("draft", editorState.draft(project.id, path("b/x.txt"))?.text)
         assertNull(editorState.draft(project.id, path("a/x.txt")))
 
         DeleteEntryUseCase(files, editorState)(project.id, path("b"))
 
         assertNull(editorState.activeFile(project.id))
+        assertTrue(editorState.openTabs(project.id).isEmpty())
         assertNull(editorState.draft(project.id, path("b/x.txt")))
     }
 
